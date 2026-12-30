@@ -7,6 +7,18 @@ Display badge over all book covers. Never got lost in search result again!
 ![Preview](preview/preview2.png)
 ![Preview](preview/preview3.jpg)
 
+### 2026 maintenance update (v1.4.0)
+
+This fork keeps the extension alive after nhentai's 2026 site redesign:
+
+- **Favorites are fetched through the official nhentai API v2** (the old `/favorites/` HTML walk died with the redesign). You need an API key: nhentai → account → API keys, then paste it on the extension options page.
+- **Rate-limit-aware favorites walk** (~25 req/min limit): 2.5 s per page, 429 backoff honoring `Retry-After`, keep-alive pings so the MV3 service worker survives the walk, and resume-from-checkpoint if interrupted.
+- **"Get missing book info" now terminates**: failed IDs get a dummy entry instead of being rescanned forever.
+- **Content script handles the new gallery layout** (title/cover selectors updated, old ones kept as fallback).
+- Tested on Chrome, Brave and Opera.
+
+See [changelog.md](changelog.md) for the full change list.
+
 ### Features
 - Mark book as READ or IGNORED and display them over search result to quickly skim for new book to read.
 - Also auto mark as READ when you go into any of its page to read.

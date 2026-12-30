@@ -54,6 +54,25 @@ document.getElementById( "update" ).addEventListener( "click", function ()
     
 } );
 
+/* API key ///////////////////////////////////////////////*/
+
+document.getElementById( "saveApiKey" ).addEventListener( "click", function ()
+{
+    let key = document.getElementById( "apiKey" ).value.trim();
+    let obj = {};
+    obj["nhApiKey"] = key;
+    chrome.storage.local.set( obj, function ()
+    {
+        document.getElementById( "apiKeyStatus" ).innerText = ( key === "" ) ? "Key cleared." : "Key saved.";
+    } );
+} );
+
+// Preload the saved key into the field
+chrome.storage.local.get( { nhApiKey: "" }, function ( elems )
+{
+    document.getElementById( "apiKey" ).value = elems.nhApiKey || "";
+} );
+
 function OnFavLoaded( succeed, reason )
 {
     _StopAnimateStatusText();

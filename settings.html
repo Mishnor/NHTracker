@@ -32,7 +32,11 @@
         <h2>
             Account control
         </h2>
-        <button id="update">Fetch your favorite</button> (Must be logged in, would take some time if you have like thousands)
+        <b>nhentai API key</b> &mdash; required to fetch favorites since the 2026 site redesign.<br/>
+        Generate one on nhentai (account &rarr; API keys), paste it below and hit Save.<br/>
+        <input type="text" id="apiKey" size="64" placeholder="nhk_..." spellcheck="false" autocomplete="off"/> <button id="saveApiKey">Save key</button> <span id="apiKeyStatus"></span>
+        <br/><br/>
+        <button id="update">Fetch your favorite</button> (via the official API v2, would take some time if you have like thousands)
         <br/>
         <button id="getmissinginfo">Fetch missing info</button> (Fill book info, name on book number that not yet has its name)
     </div>

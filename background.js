@@ -257,14 +257,25 @@ async function GetBookInfoAsync( id, callback )
 {
     await WaitForDbToLoad();
 
-    // Must wait for DB to load first
+    // Cache hit
     if( g_BookDb[id] !== undefined )
     {
         callback( g_BookDb[id] );
+        return;
     }
 
-    // TODO: Fire nhentai API and cache
-    callback( undefined );
+    // Cache miss: ask the official API v2. Result is cached via SetBookInfo.
+    let info = await FetchBookInfoForIdAsync( id );
+    if( info != null )
+    {
+        if( info.name !== undefined && info.name !== "" )
+            SetBookInfo( info );
+        callback( info );
+    }
+    else
+    {
+        callback( undefined );
+    }
 }
 
 InitDatabase();
@@ -357,91 +368,178 @@ function _SyncGetPartitionedInternal( key, index, str, callback, storageApi )
     } );
 }
 
-/* Fetching favorite //////////////////////////////////////////////*/
+/* Fetching favorite (official API v2) ////////////////////////////////////////*/
 
 let g_FavAdded = 0;
+let g_CdnThumbBase = undefined; // Cached thumbnail CDN base URL, e.g. "https://t1.nhentai.net/"
+
+// CDN server list comes from /api/v2/cdn (no auth). API responses carry relative
+// image paths like "galleries/123/thumb.webp" that must be prefixed with a server.
+async function _GetCdnThumbBase()
+{
+    if( g_CdnThumbBase !== undefined )
+        return g_CdnThumbBase;
+
+    try
+    {
+        let response = await fetch( "https://nhentai.net/api/v2/cdn" );
+        if( response.status === 200 )
+        {
+            let json = await response.json();
+            let servers = json.thumb_servers;
+            if( servers != null && servers.length > 0 )
+            {
+                g_CdnThumbBase = servers[0].endsWith( "/" ) ? servers[0] : servers[0] + "/";
+                return g_CdnThumbBase;
+            }
+        }
+        console.error( `Error while loading CDN config (Code ${response.status})` );
+    }
+    catch( error )
+    {
+        console.error( "Error while loading CDN config", error );
+    }
+
+    g_CdnThumbBase = "https://t1.nhentai.net/"; // Fallback
+    return g_CdnThumbBase;
+}
+
+// Entry point (settings "Fetch your favorite" button). Reads the saved API key,
+// then walks every page of GET /api/v2/favorites.
+let g_FavKeepAlive = null;
+function _StartFavKeepAlive()
+{
+    if( g_FavKeepAlive != null )
+        return;
+    // MV3 SWs can be killed mid-walk; a 20s API ping resets the idle timer
+    g_FavKeepAlive = setInterval( () => chrome.runtime.getPlatformInfo( () => {} ), 20000 );
+    console.log( "Favorites keep-alive started" );
+}
+function _StopFavKeepAlive()
+{
+    if( g_FavKeepAlive != null )
+    {
+        clearInterval( g_FavKeepAlive );
+        g_FavKeepAlive = null;
+        console.log( "Favorites keep-alive stopped" );
+    }
+}
 
 function LoadFavorites( callback )
 {
     g_FavAdded = 0;
-    fetch( "https://nhentai.net/favorites/" )
-        .then( ( response ) =>
-        {
-            if( response.status === 429 )
-            {
-                //loadingCallback( undefined ); // Not logged in
-                Promise.reject( new Error( "Not logged in" ) );
-            }
-            else if( response.status === 200 )
-            {
-                LoadFavoritePage( 1, callback );
-            }
-            else
-            {
-                let errorMsg = `${response.status}: ${response.statusText}`;
-                Promise.reject( new Error( errorMsg ) );
-                console.error( `Error while loading doujinshi count (${errorMsg})` );
-            }
-        } ).
-        catch( ( error ) =>
-        {
-            console.error( `Error while loading doujinshi count (${error})` );
 
-            callback( false, error );
-        } );
+    chrome.storage.local.get( { nhApiKey: "", favCheckpoint: null }, ( elems ) =>
+    {
+        let key = elems.nhApiKey;
+        if( key == null || key.trim() === "" )
+        {
+            callback( false, "no API key saved. Open the extension settings and paste an nhentai API key (nhentai.net, account settings, API keys)." );
+            return;
+        }
+
+        // Resume an interrupted walk from the last checkpoint (younger than 15 min)
+        let startPage = 1;
+        let cp = elems.favCheckpoint;
+        if( cp != null && cp.page > 1 && Date.now() - cp.ts < 15 * 60 * 1000 )
+        {
+            startPage = cp.page;
+            g_FavAdded = cp.added || 0;
+            console.log( `Resuming favorites walk from checkpoint page ${ startPage } (${ g_FavAdded } books already added)` );
+        }
+
+        _StartFavKeepAlive();
+        const done = ( succeed, reason ) =>
+        {
+            _StopFavKeepAlive();
+            if( succeed )
+                chrome.storage.local.remove( "favCheckpoint" );
+            callback( succeed, reason );
+        };
+        _LoadFavoritePageAsync( startPage, key.trim(), done );
+    } );
 }
 
-/// Load one page of favorite into storage
-function LoadFavoritePage( pageNumber, callback )
+/// Load one page of favorites from API v2 into storage, then recurse to the next page
+async function _LoadFavoritePageAsync( pageNumber, key, callback, retries = 0 )
 {
-    let target = "https://nhentai.net/favorites/?page=" + pageNumber;
+    let target = "https://nhentai.net/api/v2/favorites?page=" + pageNumber;
     console.log( "Fetch", target );
 
-    fetch( target )
-        .then( ( response ) =>
-        {
-            if( response.status === 200 )
-                return response.text();
-            else
-                Promise.reject( new Error( response.statusText ) );
-        } )
-        .then( ( text ) =>
-        {
-            let books = GetDoujinshisFromHtml( text );
-            books.forEach( ( book ) => 
-            {
-                g_FavAdded++;
-                SetBookInfo( book );
-                SetCoverState( book.id, STATE_FAV );
-            } );
-
-            if( books.length > 0 )
-                LoadFavoritePage( pageNumber + 1, callback );
-            else
-                callback( true, g_FavAdded );
-        } )
-        .catch( ( error ) => 
-        {
-            console.error( "Error while loading favorites page " + pageNumber + " (Code " + error + ")." );
-        } );
-
-}
-
-/// Get all doujinshis that are in a page, return an array of Doujinshi
-function GetDoujinshisFromHtml( html )
-{
-    let currDoujinshis = [];
-    html.split( '<div class="gallery"' ).slice( 1 ).forEach( e =>
+    let response;
+    try
     {
-        let match = e.match( /<a href="\/g\/([0-9]+)\/".+img src="([^"]+)".+<div class="caption">([^<]+)<\/div>/ )
-        let image = match[2];
-        if( image.startsWith( "//" ) )
+        response = await fetch( target, { headers: { Authorization: "Key " + key } } );
+    }
+    catch( error )
+    {
+        console.error( "Error while loading favorites page " + pageNumber, error );
+        callback( false, `network error on page ${pageNumber} after ${g_FavAdded} books (${error}).` );
+        return;
+    }
+
+    if( response.status === 401 || response.status === 403 )
+    {
+        callback( false, `HTTP ${response.status} on page ${pageNumber} after ${g_FavAdded} books (API key rejected, or Cloudflare challenge hit the API request).` );
+        return;
+    }
+    if( response.status === 429 )
+    {
+        // Back off and retry the same page instead of aborting the whole walk
+        if( retries < 6 )
         {
-            image = "https:" + image;
+            let retryAfter = parseInt( response.headers.get( "retry-after" ) || "0", 10 );
+            let waitMs = retryAfter > 0 ? retryAfter * 1000 : ( 20 + retries * 20 ) * 1000;
+            console.log( `Rate limited on page ${pageNumber}, retrying in ${ Math.round( waitMs / 1000 ) }s (attempt ${ retries + 1 } of 6)` );
+            await sleep( waitMs );
+            return _LoadFavoritePageAsync( pageNumber, key, callback, retries + 1 );
         }
-        currDoujinshis.push( new Doujinshi( match[1], image, match[3] ) );
+        callback( false, `rate limited (429) on page ${pageNumber} after ${g_FavAdded} books even after ${ retries } retries. Wait a few minutes and retry.` );
+        return;
+    }
+    if( response.status !== 200 )
+    {
+        callback( false, `HTTP ${response.status}: ${response.statusText} on page ${pageNumber} after ${g_FavAdded} books.` );
+        return;
+    }
+
+    let json;
+    try
+    {
+        json = await response.json();
+    }
+    catch( error )
+    {
+        callback( false, `invalid JSON on page ${pageNumber} after ${g_FavAdded} books (Cloudflare challenge?).` );
+        return;
+    }
+
+    let books = json.result || [];
+    if( pageNumber === 1 )
+        console.log( `Favorites: ${json.total} total in ${json.num_pages} pages` );
+
+    let thumbBase = await _GetCdnThumbBase();
+    books.forEach( ( item ) =>
+    {
+        g_FavAdded++;
+        let image = thumbBase + item.thumbnail;
+        let name = item.english_title || item.japanese_title || "";
+        let book = new Doujinshi( String( item.id ), image, name );
+        SetBookInfo( book );
+        SetCoverState( book.id, STATE_FAV );
     } );
-    return currDoujinshis;
+
+    if( pageNumber < json.num_pages )
+    {
+        chrome.storage.local.set( { favCheckpoint: { page: pageNumber + 1, ts: Date.now(), added: g_FavAdded } } );
+        await sleep( 2500 ); // API allows ~25 requests/min (429 + Retry-After: 60 beyond that)
+        _LoadFavoritePageAsync( pageNumber + 1, key, callback );
+    }
+    else
+    {
+        console.log( `Favorites done: ${g_FavAdded} books` );
+        callback( true, g_FavAdded );
+    }
 }
 
 /* Fetch book info API ////////////////////////////*/
@@ -476,48 +574,62 @@ async function LoadMissingInfo( callback )
     callback( true, null );
 }
 
-function FetchBookInfoForIdAsync( id )
+/// Load book info from the official API v2 (no auth required).
+/// v1 endpoint /api/gallery/{id} is dead since the 2026 redesign (403 "Use new API").
+async function FetchBookInfoForIdAsync( id )
 {
-    return fetch( `https://nhentai.net/api/gallery/${id}` )
-        .then( ( response ) =>
-        {
-            if( response.status === 200 )
-            {
-                return response.json().then( ( json ) =>
-                {
-                    let bookInfo = _ExtractBookInfoFromJsonApi( json );
-                    return bookInfo;
-                } );
-            }
-            else if( response.status === 404 ) // In case of not found, return dummy error bookinfo to not let this ID run again
-            {
-                let info = new Doujinshi();
-                info.id = id;
-                info.name = "** ERROR NOT FOUND ** (Book might have removed from NH)";
-                return info;
-            }
-            else
-            {
-                let errorMsg = `${response.status}: ${response.statusText}`;
-                console.error( `Error while loading FetchBookInfoForId (${errorMsg})` );
-                return null; // Do not reject promise here since it will throw on caller await
-            }
-        } )
-        .catch( ( error ) =>
-        {
-            console.error( `Error while loading FetchBookInfoForId (${error})` );
-            return null;
-        } );
+    let response;
+    try
+    {
+        response = await fetch( `https://nhentai.net/api/v2/galleries/${id}` );
+    }
+    catch( error )
+    {
+        console.error( `Error while loading FetchBookInfoForId (${error})` );
+        let info = new Doujinshi();
+        info.id = id;
+        info.name = "** ERROR FETCH FAILED ** (network error, not retried)";
+        return info; // Dummy so LoadMissingInfo marks the ID and the UI loop can finish
+    }
+
+    if( response.status === 200 )
+    {
+        let json = await response.json();
+        let bookInfo = await _ExtractBookInfoFromJsonApiAsync( json );
+        return bookInfo;
+    }
+    else if( response.status === 404 ) // In case of not found, return dummy error bookinfo to not let this ID run again
+    {
+        let info = new Doujinshi();
+        info.id = id;
+        info.name = "** ERROR NOT FOUND ** (Book might have removed from NH)";
+        return info;
+    }
+    else
+    {
+        let errorMsg = `${ response.status }: ${ response.statusText }`;
+        console.error( `Error while loading FetchBookInfoForId (${ errorMsg })` );
+        let info = new Doujinshi();
+        info.id = id;
+        info.name = response.status === 429 || response.status >= 500
+            ? "** ERROR TEMPORARY ** (rate limited or server error, not retried)"
+            : `** ERROR FETCH FAILED ** (HTTP ${ errorMsg }, not retried)`;
+        return info; // Dummy so LoadMissingInfo marks the ID and the UI loop can finish
+    }
 }
 
-// Returns Doujinshi (book info) object
-function _ExtractBookInfoFromJsonApi( json )
+// Returns Doujinshi (book info) object from API v2 gallery detail JSON
+async function _ExtractBookInfoFromJsonApiAsync( json )
 {
     try {
         let info = new Doujinshi();
-        info.id = json.id;
-        info.name = json.title.english;
-        // No image URL in this API
+        info.id = String( json.id );
+        info.name = json.title != null ? ( json.title.english || json.title.pretty || json.title.japanese || "" ) : "";
+        // Thumbnail path is relative ("galleries/123/thumb.jpg"); prefix with CDN server
+        if( json.thumbnail != null && json.thumbnail.path != null )
+            info.image = ( await _GetCdnThumbBase() ) + json.thumbnail.path;
+        else
+            info.image = "";
         // Tags are ignored for now
         return info;
     } catch (error) {

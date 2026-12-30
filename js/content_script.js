@@ -12,12 +12,15 @@ function ParseBookInfoFromIndexPage( doc, id )
     let info = new Doujinshi();
     info.id = id;
     // Name node can fail if nhentai has error page
-    let nameNode = doc.querySelector( "#info > h1 > span.pretty" );
+    // 2026 redesign: title is h1.title > span.pretty (old #info selector kept as fallback)
+    let nameNode = doc.querySelector( "#info > h1 > span.pretty" ) || doc.querySelector( "h1.title span.pretty" );
     if( nameNode == null )
         return null;
 
     info.name = nameNode.innerText;
-    info.image = doc.querySelector( "#cover > a > img" ).src;
+    // 2026 redesign: cover moved into .thumb-container (old #cover > a > img kept as fallback)
+    let imgNode = doc.querySelector( "#cover img" ) || doc.querySelector( ".thumb-container img" );
+    info.image = imgNode != null ? imgNode.src : "";
     info.tags = []; // no for now
 
     return info;

@@ -1,3 +1,10 @@
+- 1.4.0
+  - Migrate to official nhentai API v2: favorites fetched via /api/v2/favorites (paginated), book info via /api/v2/galleries/{id}, thumbnails resolved from /api/v2/cdn (the old /favorites/ HTML page and /api/gallery/ endpoint died with the 2026 redesign)
+  - "Fetch your favorite" now uses an nhentai API key (account -> API keys); save it on the options page
+  - Favorites walk: 2.5s per page (API allows ~25 req/min), 429 backoff honoring Retry-After, keep-alive ping so the background worker survives the walk, resume from checkpoint if interrupted
+  - Fetch missing info terminates now: failed IDs get a dummy entry instead of being rescanned forever
+  - Content script handles the 2026 gallery page redesign (new title/cover selectors, old ones kept as fallback)
+  - Host permissions widened to *://*.nhentai.net/* (CDN image servers i1-i4 / t1-t4)
 - 1.3.5
   - Change method to use polling instead
 - 1.3.4
